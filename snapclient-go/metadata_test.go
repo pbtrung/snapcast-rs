@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+const metadataFixture = `{"id":1,"result":{"server":{
+	"groups":[{"stream_id":"radio","clients":[{"id":"speaker","connected":true}]},
+	{"stream_id":"album","clients":[{"id":"speaker#2","connected":true},{"id":"offline","connected":false}]}],
+	"streams":[{"id":"radio","properties":{"metadata":{"title":"Radio","artist":"DJ"}}},
+	{"id":"album","properties":{"metadata":{"title":"Song","artist":["One","Two"],"album":"Album"}}}]
+}}}`
+
+func TestMetadataMatchesClientInstance(t *testing.T) {
+	for _, tc := range []struct {
+		client string
+		want   trackInfo
+	}{
+		{"speaker", trackInfo{"radio", "Radio", "DJ", ""}},
+		{"speaker#2", trackInfo{"album", "Song", "One, Two", "Album"}},
+		{"offline", trackInfo{}},
+		{"unrelated", trackInfo{}},
+	} {
+		got, err := readTrackStatus(strings.NewReader(metadataFixture), tc.client)
+		if err != nil || got != tc.want {
+			t.Errorf("client %q: got %+v, %v; want %+v", tc.client, got, err, tc.want)
+		}
+	}
+}
+
+func TestMetadataRejectsInvalidRPCResponse(t *testing.T) {
+	for _, body := range []string{
+		`{"id":1,"error":{"code":401}}`,
+		`{"id":2,"result":{"server":{}}}`,
+		`{"id":1,"result":null}`,
+		metadataFixture + "{}",
+		strings.Repeat(" ", maxPayload+1),
+	} {
+		if _, err := readTrackStatus(strings.NewReader(body), "speaker"); err == nil {
+			t.Errorf("accepted invalid RPC response (%d bytes)", len(body))
+		}
+	}
+}
+
+func TestMetadataDefaultAndOverride(t *testing.T) {
+	_, ws, err := parseOptions([]string{"ws://user:pass@[::1]:1234"})
+	if err != nil || ws.metadata.address != "http://[::1]:1234/jsonrpc" || ws.metadata.user == nil {
+		t.Fatalf("WebSocket metadata address: %+v, %v", ws.metadata, err)
+	}
+	_, tcp, err := parseOptions([]string{"tcp://[::1]:1704"})
+	if err != nil || tcp.metadata.address != "http://[::1]:1780/jsonrpc" {
+		t.Fatalf("TCP metadata address: %+v, %v", tcp.metadata, err)
+	}
+	_, custom, err := parseOptions([]string{"tcp://user:pass@host", "--metadata-url=https://other/ctrl"})
+	if err != nil || custom.metadata.address != "https://other/ctrl" || custom.metadata.user != nil {
+		t.Fatalf("custom metadata address: %+v, %v", custom.metadata, err)
+	}
+	_, off, err := parseOptions([]string{"tcp://host", "--metadata-url=off"})
+	if err != nil || off.metadata.address != "" {
+		t.Fatalf("disabled metadata: %+v, %v", off.metadata, err)
+	}
+}
+
+func TestMetadataHTTPRequest(t *testing.T) {
+	server := loopbackHTTP(t, http.HandlerFunc(metadataHandler(t)))
+	_, target, err := parseOptions([]string{"ws://speaker:password@" + server.Listener.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	track, err := target.metadata.lookup(context.Background(), "speaker#2")
+	if err != nil || track.title != "Song" || track.artist != "One, Two" {
+		t.Fatalf("lookup: %+v, %v", track, err)
+	}
+}
+
+func metadataHandler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		var rpc struct{ Method string }
+		user, pass, ok := req.BasicAuth()
+		if req.Method != "POST" || req.URL.Path != "/jsonrpc" || !ok || user != "speaker" || pass != "password" {
+			t.Error("expected authenticated POST /jsonrpc")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if err := json.NewDecoder(req.Body).Decode(&rpc); err != nil || rpc.Method != "Server.GetStatus" {
+			t.Errorf("bad status request: %+v, %v", rpc, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(metadataFixture))
+	}
+}
+
+func TestTrackDisplayShowsChangesOnce(t *testing.T) {
+	var buffer strings.Builder
+	old := logs.stream
+	logs.stream = componentLog(&buffer, nil, "stream")
+	t.Cleanup(func() { logs.stream = old })
+	var display trackDisplay
+	first := trackInfo{"a", "One", "The Artist", "Album"}
+	display.update(first, nil)
+	display.update(first, nil)
+	display.update(trackInfo{"b", "Two", "", ""}, nil)
+	display.update(trackInfo{}, nil)
+	display.update(trackInfo{}, nil)
+	output := buffer.String()
+	if strings.Count(output, "Now playing") != 2 || strings.Count(output, "Track metadata cleared") != 1 {
+		t.Fatalf("unexpected metadata output: %s", output)
+	}
+	if !strings.Contains(output, "title=One") || !strings.Contains(output, "title=Two") {
+		t.Fatalf("missing changed title: %s", output)
+	}
+}

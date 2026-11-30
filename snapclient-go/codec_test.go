@@ -75,7 +75,7 @@ func TestFLACMultipleFrames(t *testing.T) {
 	}
 }
 
-func flacFixture(t *testing.T) ([]byte, []byte) {
+func flacFixture(t testing.TB) ([]byte, []byte) {
 	t.Helper()
 	var out bytes.Buffer
 	info := &meta.StreamInfo{BlockSizeMin: 16, BlockSizeMax: 16, SampleRate: 48000, NChannels: 2, BitsPerSample: 24}
@@ -126,4 +126,60 @@ func TestOpusDecode(t *testing.T) {
 			t.Fatalf("expected quiet audio, got sample %g", sample)
 		}
 	}
+}
+
+func TestOpusHeadUsesPlaybackRate(t *testing.T) {
+	header := make([]byte, 19)
+	copy(header, "OpusHead")
+	header[8], header[9] = 1, 2
+	le.PutUint32(header[12:], 44100)
+	format, decode, err := newDecoder("opus", header)
+	if err != nil || format.rate != 48000 {
+		t.Fatalf("OpusHead: got %v, %v", format, err)
+	}
+	first, err := decode([]byte{0xf8, 0xff, 0xfe})
+	if err != nil || len(first) != 1920 {
+		t.Fatalf("Opus decode: %d samples, %v", len(first), err)
+	}
+	second, err := decode([]byte{0xf8, 0xff, 0xfe})
+	if err != nil || len(second) != 1920 || &first[0] == &second[0] {
+		t.Fatalf("queued packets must own independent samples: %d, %v", len(second), err)
+	}
+}
+
+func TestFLACStreamInfoDepth(t *testing.T) {
+	header, _ := flacFixture(t)
+	for _, depth := range []int{8, 20, 24, 32} {
+		info := bytes.Clone(header)
+		bits := byte(depth - 1)
+		info[20] = info[20]&0xfe | bits>>4
+		info[21] = info[21]&0x0f | bits<<4
+		format, _, err := newDecoder("flac", info)
+		if depth == 32 {
+			if err == nil {
+				t.Fatal("accepted a FLAC depth the decoder cannot reliably decode")
+			}
+		} else if err != nil || format.bits != depth {
+			t.Fatalf("FLAC %d-bit header: %v, %v", depth, format, err)
+		}
+	}
+}
+
+func FuzzFLACChunk(f *testing.F) {
+	header, data := flacFixture(f)
+	_, decode, err := newDecoder("flac", header)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(data)
+	f.Add(data[:len(data)/2+1])
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 64<<10 {
+			t.Skip()
+		}
+		samples, err := decode(data)
+		if err == nil && len(samples)%2 != 0 {
+			t.Fatalf("incomplete stereo output with %d samples", len(samples))
+		}
+	})
 }

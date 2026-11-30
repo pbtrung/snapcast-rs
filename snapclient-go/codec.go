@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"runtime"
+	"slices"
 
 	"github.com/mewkiz/flac"
 	"github.com/mewkiz/flac/frame"
@@ -59,8 +61,8 @@ func newFLACDecoder(header []byte) (sampleFormat, decodeAudio, error) {
 		return sampleFormat{}, nil, err
 	}
 	f := sampleFormat{int(stream.Info.SampleRate), int(stream.Info.BitsPerSample), int(stream.Info.NChannels)}
-	if err := f.validate(); err != nil {
-		return f, nil, err
+	if f.rate < 1 || f.rate > 768000 || f.channels < 1 || f.channels > 8 || f.bits < 4 || f.bits > 31 {
+		return f, nil, fmt.Errorf("unsupported FLAC format %s", f)
 	}
 	return f, f.decodeFLAC, nil
 }
@@ -154,10 +156,31 @@ func (f sampleFormat) readFLACFrame(r *bytes.Reader, remaining int) (*frame.Fram
 		(fr.SampleRate != 0 && int(fr.SampleRate) != f.rate) {
 		return nil, fmt.Errorf("unexpected FLAC frame format")
 	}
-	if int(fr.BlockSize)*f.channels > remaining {
+	if fr.BlockSize == 0 || int(fr.BlockSize)*f.channels > remaining {
 		return nil, fmt.Errorf("decoded FLAC chunk is too large")
 	}
-	return fr, fr.Parse()
+	return fr, parseFLACSamples(fr)
+}
+
+func parseFLACSamples(fr *frame.Frame) (err error) {
+	// The decoder can index unequal channel lengths during reconstruction.
+	defer func() {
+		if fault := recover(); fault != nil {
+			if _, ok := fault.(runtime.Error); !ok {
+				panic(fault)
+			}
+			err = fmt.Errorf("invalid FLAC subframes")
+		}
+	}()
+	if err := fr.Parse(); err != nil {
+		return err
+	}
+	for _, sub := range fr.Subframes {
+		if len(sub.Samples) != int(fr.BlockSize) {
+			return fmt.Errorf("invalid FLAC subframe length")
+		}
+	}
+	return nil
 }
 
 func interleaveFLAC(out []float32, fr *frame.Frame, channels int, scale float32) []float32 {
@@ -184,16 +207,16 @@ func newOpusDecoder(header []byte) (sampleFormat, decodeAudio, error) {
 }
 
 func opusDecodeFunc(f sampleFormat, dec *opus.Decoder) decodeAudio {
+	out := make([]float32, f.rate*120/1000*f.channels)
 	return func(data []byte) ([]float32, error) {
 		if len(data) == 0 {
 			return nil, nil
 		}
-		out := make([]float32, f.rate*120/1000*f.channels)
 		count, err := dec.DecodeToFloat32(data, out)
 		if err != nil {
 			return nil, err
 		}
-		return out[:count*f.channels], nil
+		return slices.Clone(out[:count*f.channels]), nil
 	}
 }
 
@@ -201,10 +224,8 @@ func parseOpusHeader(header []byte) (sampleFormat, error) {
 	f := sampleFormat{bits: 16}
 	switch {
 	case len(header) >= 19 && string(header[:8]) == "OpusHead" && header[18] == 0:
-		f.rate, f.channels = int(le.Uint32(header[12:])), int(header[9])
-		if f.rate == 0 {
-			f.rate = 48000
-		}
+		// OpusHead describes the original input rate, so use the standard 48 kHz output.
+		f.rate, f.channels = 48000, int(header[9])
 	case len(header) >= 12 && le.Uint32(header) == 0x4f505553:
 		f.rate, f.channels = int(le.Uint32(header[4:])), int(le.Uint16(header[10:]))
 	default:

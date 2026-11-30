@@ -65,3 +65,49 @@ func TestSelectedDeviceStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPlayoutKeepsQueuedAudioOnLateOrDuplicateChunks(t *testing.T) {
+	p := &playout{format: sampleFormat{1000, 16, 1}, gain: 1}
+	p.setClock(clockLine{}, true)
+	p.push(2000, []float32{.5})
+	p.push(0, []float32{.25})
+	p.push(2000, []float32{-.75})
+	var out [12]byte
+	p.render(out[:], 3, 0)
+	for i, want := range []float32{.25, 0, .5} {
+		if got := math.Float32frombits(binary.NativeEndian.Uint32(out[i*4:])); got != want {
+			t.Fatalf("frame %d: got %g, want %g", i, got, want)
+		}
+	}
+}
+
+func TestPlayoutDropsOldTimelineAfterClockJump(t *testing.T) {
+	p := &playout{format: sampleFormat{1000, 16, 2}}
+	p.push(1000, []float32{.5, .5, .5})
+	if p.queued != 2 {
+		t.Fatalf("partial stereo frame queued, got %d samples", p.queued)
+	}
+	p.setClock(clockLine{offset: 1000}, true)
+	p.setClock(clockLine{offset: 50_000}, false)
+	if p.queued != 0 || len(p.chunks) != 0 {
+		t.Fatal("old timeline retained after loss of sync")
+	}
+	p.push(50_000, []float32{.75, .25})
+	p.setClock(clockLine{offset: 50_000}, true)
+	p.render(make([]byte, 8), 2, 0)
+	if got := p.renderedFrames(); got != 1 {
+		t.Fatalf("rendered %d frames with a one-frame output buffer", got)
+	}
+}
+
+func TestClockRejectsInvalidRoundTrip(t *testing.T) {
+	var c clockSync
+	for _, rtt := range []int64{-1, 10_000_001} {
+		if c.add(1, 1000, rtt-1000) || len(c.samples) != 0 {
+			t.Fatalf("accepted impossible round trip %d", rtt)
+		}
+	}
+	if !c.add(10, 1000, -900) || c.add(9, 1000, -900) {
+		t.Fatal("clock accepted an arrival before the last accepted reply")
+	}
+}

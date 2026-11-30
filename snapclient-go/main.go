@@ -17,6 +17,7 @@ const version = "0.99.20"
 
 type options struct {
 	hostID, soundcard, player, sampleformat, mixer, logsink, logfilter, user, daemon string
+	metadataURL                                                                      string
 	instance                                                                         uint32
 	latency                                                                          int32
 	list, version, headless                                                          bool
@@ -39,8 +40,13 @@ func cliFlags(opt *options) *pflag.FlagSet {
 	fs.StringVar(&opt.mixer, "mixer", "software", "Mixer (software[:poly|exp[:parameter]], hardware[:control], script, none)")
 	fs.StringVar(&opt.logsink, "logsink", "stdout", "Log sink (stdout, stderr, system, null, file:path)")
 	fs.StringVar(&opt.logfilter, "logfilter", "*:info", "Log filter (tag:level[,tag:level])")
-	fs.BoolVar(&opt.headless, "headless", false, "Use a silent output device to verify streaming")
+	addOutputFlags(fs, opt)
 	return fs
+}
+
+func addOutputFlags(fs *pflag.FlagSet, opt *options) {
+	fs.BoolVar(&opt.headless, "headless", false, "Use a silent output device to verify streaming")
+	fs.StringVar(&opt.metadataURL, "metadata-url", "", "Track metadata HTTP URL (defaults to the server's /jsonrpc, or off)")
 }
 
 func parseOptions(args []string) (options, endpoint, error) {
@@ -56,11 +62,20 @@ func parseOptions(args []string) (options, endpoint, error) {
 	if fs.NArg() != 1 {
 		return opt, endpoint{}, errors.New("specify one server URL (see --help)")
 	}
-	if err := validateSampleFormat(opt.sampleformat); err != nil {
-		return opt, endpoint{}, err
-	}
-	target, err := parseEndpoint(fs.Arg(0))
+	target, err := parseClientEndpoint(opt, fs.Arg(0))
 	return opt, target, err
+}
+
+func parseClientEndpoint(opt options, raw string) (endpoint, error) {
+	if err := validateSampleFormat(opt.sampleformat); err != nil {
+		return endpoint{}, err
+	}
+	target, err := parseEndpoint(raw)
+	if err != nil {
+		return endpoint{}, err
+	}
+	target.metadata, err = metadataAddress(target, opt.metadataURL)
+	return target, err
 }
 
 func validateSampleFormat(format string) error {

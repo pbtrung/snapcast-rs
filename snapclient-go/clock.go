@@ -36,18 +36,22 @@ func (s *clockSync) reconnect() {
 
 func (s *clockSync) ready() bool { return !s.probation && len(s.samples) >= syncSamples }
 
-func (s *clockSync) add(local, outbound, inbound int64) {
+func (s *clockSync) add(local, outbound, inbound int64) bool {
 	sample := clockSample{local, outbound + inbound, float64(outbound-inbound) / 2}
-	elapsed := max(0, local-s.last)
+	if sample.rtt < 0 || sample.rtt > 10_000_000 || local < s.last {
+		return false
+	}
+	elapsed := local - s.last
 	s.last = local
 	if elapsed > 60_000_000 {
 		s.samples, s.pending, s.probation = nil, nil, false
 	}
 	if s.probation {
 		s.checkReconnect(sample, elapsed)
-		return
+	} else {
+		s.accept(sample, elapsed)
 	}
-	s.accept(sample, elapsed)
+	return true
 }
 
 func (s *clockSync) accept(sample clockSample, elapsed int64) {

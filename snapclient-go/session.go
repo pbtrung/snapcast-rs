@@ -98,10 +98,7 @@ func (c *client) connect(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer t.close()
 	defer c.output.stop()
-	stopClose := context.AfterFunc(ctx, t.close)
-	defer stopClose()
 	c.clock.reconnect()
 	c.output.play.setClock(c.clock.line, c.clock.ready())
 	s := session{client: c, transport: t}
@@ -120,6 +117,10 @@ type session struct {
 	lastReply   time.Time
 	syncReplies int
 	seenAudio   bool
+	readySent   bool
+	codec       string
+	format      sampleFormat
+	retryOutput time.Time
 }
 
 type incoming struct {
@@ -149,18 +150,34 @@ func (t transport) reader(ctx context.Context) <-chan incoming {
 func (s *session) run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	body, err := encodeJSON(clientHello(s.opt, s.target))
-	if err != nil {
-		return err
-	}
-	if err := s.write(ctx, msgHello, s.nextID(), body); err != nil {
+	defer s.close()
+	stopClose := context.AfterFunc(ctx, s.close)
+	defer stopClose()
+	hello := clientHello(s.opt, s.target)
+	if err := s.sendHello(ctx, hello); err != nil {
 		return err
 	}
 	rx := s.reader(ctx)
 	if err := s.handshake(ctx, rx); err != nil {
 		return err
 	}
+	defer s.beginMetadata(ctx, hello.uniqueID())()
 	return s.receive(ctx, rx)
+}
+
+func (s *session) sendHello(ctx context.Context, hello helloMessage) error {
+	body, err := encodeJSON(hello)
+	if err != nil {
+		return err
+	}
+	return s.write(ctx, msgHello, s.nextID(), body)
+}
+
+func (h helloMessage) uniqueID() string {
+	if h.Instance == 1 {
+		return h.ID
+	}
+	return fmt.Sprintf("%s#%d", h.ID, h.Instance)
 }
 
 func (s *session) handshake(ctx context.Context, rx <-chan incoming) error {
@@ -218,7 +235,11 @@ func (s *session) pollClock(ctx context.Context) error {
 	}
 	id := s.nextID()
 	s.pendingTime[id] = struct{}{}
-	return s.write(ctx, msgTime, id, make([]byte, 8))
+	if err := s.write(ctx, msgTime, id, make([]byte, 8)); err != nil {
+		return err
+	}
+	s.checkAudio()
+	return nil
 }
 
 func (s *session) nextID() uint16 {
@@ -271,20 +292,27 @@ func (s *session) handleTime(p packet) error {
 		return nil
 	}
 	delete(s.pendingTime, p.refersTo)
-	s.lastReply = time.Now()
+	s.acceptTime(p)
+	return nil
+}
+
+func (s *session) acceptTime(p packet) {
 	ready := s.clock.ready()
-	s.clock.add(p.arrived, readTime(p.body), p.arrived-p.sent)
+	if !s.clock.add(p.arrived, readTime(p.body), p.arrived-p.sent) {
+		return
+	}
+	s.lastReply = time.Now()
 	s.syncReplies++
 	s.output.play.setClock(s.clock.line, s.clock.ready())
 	if !ready && s.clock.ready() {
 		logs.clock.Info("Clock synchronized", "offset_ms", s.clock.line.at(p.arrived)/1000)
 	}
 	s.notifyReady()
-	return nil
 }
 
 func (s *session) notifyReady() {
-	if s.syncReplies == 50 {
+	if !s.readySent && s.syncReplies >= 50 && s.clock.ready() && s.output.device != nil {
+		s.readySent = true
 		notifyService("READY=1")
 	}
 }

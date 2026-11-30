@@ -83,8 +83,12 @@ func (a *audioDevice) startDevice(format sampleFormat) error {
 	if err != nil {
 		return err
 	}
+	if err := dev.Start(); err != nil {
+		dev.Uninit()
+		return err
+	}
 	a.device = dev
-	return dev.Start()
+	return nil
 }
 
 const periodMS = 10

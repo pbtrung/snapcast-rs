@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/binary"
 	"math"
+	"slices"
+	"sort"
 	"sync"
 )
 
@@ -12,6 +14,7 @@ const (
 )
 
 type audioChunk struct {
+	stamp   int64
 	start   float64 // server clock in microseconds
 	samples []float32
 }
@@ -45,37 +48,48 @@ func (p *playout) configure(buffer int64, gain float32) {
 func (p *playout) setClock(clock clockLine, ready bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.clock, p.synced = clock, ready
-	if !ready {
-		p.primed = false
+	if p.synced && !ready {
+		p.chunks, p.queued, p.primed = nil, 0, false
 	}
+	p.clock, p.synced = clock, ready
 }
 
 func (p *playout) push(stamp int64, samples []float32) {
-	if len(samples) == 0 {
-		return
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	chunk := p.alignChunk(audioChunk{float64(stamp), samples})
-	p.chunks = append(p.chunks, chunk)
-	p.queued += len(samples)
-	for p.queued > maxQueuedSamples || len(p.chunks) > maxQueuedChunks || chunk.start-p.chunks[0].start > float64(p.buffer+5_000_000) {
-		p.drop()
+	if p.format.rate == 0 || p.format.channels == 0 {
+		return
+	}
+	samples = samples[:len(samples)/p.format.channels*p.format.channels]
+	if len(samples) == 0 || len(samples) > maxQueuedSamples {
+		return
+	}
+	if p.insertChunk(audioChunk{stamp: stamp, start: float64(stamp), samples: samples}) {
+		p.trimQueue()
 	}
 }
 
-func (p *playout) alignChunk(chunk audioChunk) audioChunk {
-	step := 1_000_000 / float64(p.format.rate)
-	if n := len(p.chunks); n > 0 {
-		last := p.chunks[n-1]
-		if end := last.end(step, p.format.channels); math.Abs(end-chunk.start) <= step {
-			chunk.start = end
-		} else if chunk.start < last.start {
-			p.chunks, p.queued, p.primed = nil, 0, false
+func (p *playout) insertChunk(chunk audioChunk) bool {
+	i := sort.Search(len(p.chunks), func(i int) bool { return p.chunks[i].stamp >= chunk.stamp })
+	if i < len(p.chunks) && p.chunks[i].stamp == chunk.stamp {
+		return false
+	}
+	if i > 0 {
+		step := 1_000_000 / float64(p.format.rate)
+		if end := p.chunks[i-1].end(step, p.format.channels); math.Abs(end-chunk.start) <= 1 {
+			chunk.start = end // Compensate only for wire timestamp rounding.
 		}
 	}
-	return chunk
+	p.chunks = slices.Insert(p.chunks, i, chunk)
+	p.queued += len(chunk.samples)
+	return true
+}
+
+func (p *playout) trimQueue() {
+	last := p.chunks[len(p.chunks)-1].start
+	for p.queued > maxQueuedSamples || len(p.chunks) > maxQueuedChunks || last-p.chunks[0].start > float64(p.buffer+5_000_000) {
+		p.drop()
+	}
 }
 
 func (p *playout) drop() {
@@ -92,7 +106,11 @@ func (p *playout) render(out []byte, frames int, dacTime int64) {
 	clear(out)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.synced || p.format.rate == 0 {
+	if !p.synced || p.format.rate == 0 || p.format.channels == 0 {
+		return
+	}
+	frames = min(frames, len(out)/(4*p.format.channels))
+	if frames <= 0 {
 		return
 	}
 	target := float64(dacTime-p.buffer) + p.clock.at(dacTime)

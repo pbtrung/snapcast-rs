@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"time"
 )
 
 func (s *session) applySettings(body []byte) error {
@@ -38,16 +39,33 @@ func (s *session) applyCodec(body []byte) error {
 		return fmt.Errorf("initialize %s: %w", codec, err)
 	}
 	s.decode, s.seenAudio = decode, false
-	s.startAudio(string(codec), format)
+	s.codec, s.format = string(codec), format
+	logs.stream.Info("Codec initialized", "codec", s.codec, "format", s.format)
+	s.startAudio()
 	return nil
 }
 
-func (s *session) startAudio(codec string, format sampleFormat) {
-	if err := s.output.start(format); err != nil {
+func (s *session) startAudio() {
+	if err := s.output.start(s.format); err != nil {
+		s.output.close()
+		s.retryOutput = time.Now().Add(2 * time.Second)
 		logs.player.Warn("Audio output unavailable", "error", err)
+		notifyService("STATUS=Audio output unavailable")
+		return
 	}
-	logs.stream.Info("Codec initialized", "codec", codec, "format", format)
-	notifyService(fmt.Sprintf("STATUS=Playing %s (%s)", codec, format))
+	s.retryOutput = time.Time{}
+	notifyService(fmt.Sprintf("STATUS=Playing %s (%s)", s.codec, s.format))
+	s.notifyReady()
+}
+
+func (s *session) checkAudio() {
+	if s.format.rate == 0 || time.Now().Before(s.retryOutput) {
+		return
+	}
+	if s.output.device == nil || !s.output.device.IsStarted() {
+		s.output.close()
+		s.startAudio()
+	}
 }
 
 func (s *session) handleChunk(body []byte) error {

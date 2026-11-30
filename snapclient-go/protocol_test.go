@@ -27,7 +27,7 @@ func TestProtocolRejectsMismatchedLengths(t *testing.T) {
 	for _, size := range []uint32{0, 2, maxPayload + 1} {
 		wire := encodePacket(msgTime, 7, []byte{1})
 		le.PutUint32(wire[22:], size)
-		if _, err := readPacket(bytes.NewReader(wire)); err == nil {
+		if _, err := readWebSocketPacket(wire, 0); err == nil {
 			t.Fatalf("accepted frame with declared size %d for a one-byte payload", size)
 		}
 	}

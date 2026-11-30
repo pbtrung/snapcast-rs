@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -60,17 +60,37 @@ func readPacket(r io.Reader) (packet, error) {
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return packet{}, err
 	}
-	n := le.Uint32(h[22:])
-	if n > maxPayload {
-		return packet{}, fmt.Errorf("Snapcast payload exceeds %d bytes", maxPayload)
+	p, n, err := decodeHeader(h[:])
+	if err != nil {
+		return packet{}, err
 	}
-	if buffer, ok := r.(*bytes.Reader); ok && uint32(buffer.Len()) != n {
-		return packet{}, fmt.Errorf("WebSocket message size does not match Snapcast header")
-	}
-	p := packet{kind: le.Uint16(h[:]), refersTo: le.Uint16(h[4:]), sent: readTime(h[6:]), body: make([]byte, n)}
-	_, err := io.ReadFull(r, p.body)
+	p.body = make([]byte, n)
+	_, err = io.ReadFull(r, p.body)
 	p.arrived = nowMicros()
 	return p, err
+}
+
+func decodeHeader(h []byte) (packet, int, error) {
+	if len(h) < headerSize {
+		return packet{}, 0, io.ErrUnexpectedEOF
+	}
+	n := le.Uint32(h[22:])
+	if n > maxPayload {
+		return packet{}, 0, fmt.Errorf("Snapcast payload exceeds %d bytes", maxPayload)
+	}
+	return packet{kind: le.Uint16(h), refersTo: le.Uint16(h[4:]), sent: readTime(h[6:])}, int(n), nil
+}
+
+func readWebSocketPacket(data []byte, arrived int64) (packet, error) {
+	p, n, err := decodeHeader(data)
+	if err != nil {
+		return packet{}, err
+	}
+	if len(data)-headerSize != n {
+		return packet{}, fmt.Errorf("WebSocket message size does not match Snapcast header")
+	}
+	p.body, p.arrived = data[headerSize:], arrived
+	return p, nil
 }
 
 func encodePacket(kind, id uint16, body []byte) []byte {
@@ -121,6 +141,7 @@ func singleField(body []byte) ([]byte, error) {
 type endpoint struct {
 	scheme, address string
 	user            *url.Userinfo
+	metadata        metadataEndpoint
 }
 
 func parseEndpoint(raw string) (endpoint, error) {
@@ -176,6 +197,11 @@ func normalizeAuthority(authority string) string {
 	return authority
 }
 
+// A redirect must not change the recipient of the stream or control credentials.
+var directHTTPClient = http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 type transport struct {
 	tcp net.Conn
 	ws  *websocket.Conn
@@ -186,7 +212,7 @@ func dialServer(ctx context.Context, target endpoint) (transport, error) {
 	defer cancel()
 	if target.scheme == "ws" {
 		u := url.URL{Scheme: "ws", Host: target.address, Path: "/stream"}
-		ws, _, err := websocket.Dial(ctx, u.String(), nil)
+		ws, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: &directHTTPClient})
 		if err != nil {
 			return transport{}, err
 		}
@@ -216,9 +242,7 @@ func (t transport) read(ctx context.Context) (packet, error) {
 			return packet{}, err
 		}
 		if kind == websocket.MessageBinary {
-			p, err := readPacket(bytes.NewReader(body))
-			p.arrived = arrived
-			return p, err
+			return readWebSocketPacket(body, arrived)
 		}
 	}
 }

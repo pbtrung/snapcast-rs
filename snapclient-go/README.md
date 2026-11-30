@@ -2,6 +2,8 @@
 
 Go Snapcast client with synchronized PCM, FLAC, and Opus playback over TCP and WebSocket. Playback uses malgo, the Go bindings for miniaudio. [malgo](https://github.com/gen2brain/malgo)
 
+The FLAC decoder supports streams up to 31 bits per sample. PCM supports 16-, 24-, and 32-bit samples.
+
 ## Arch Linux dependencies
 
 Install Go, GCC, and Make for the build. The module requires Go 1.27 or later and selects Go 1.27.4 when a toolchain upgrade is needed. GCC builds the bundled miniaudio backend through CGO. [go](https://archlinux.org/packages/extra/x86_64/go/) · [gcc](https://archlinux.org/packages/core/x86_64/gcc/) · [make](https://archlinux.org/packages/core/x86_64/make/)
@@ -42,10 +44,16 @@ WebSocket URLs use the server's `/stream` endpoint. TCP defaults to port 1704 an
 
 Use `--list` to see playback devices and `--soundcard` to select a device by index or name. Use `--latency` to compensate for additional output latency in milliseconds. Use `--hostID` and `--instance` to assign a stable identity when running multiple clients on one host.
 
-For a streaming check without speakers, use the silent audio device:
+Use the silent audio device to check streaming without speakers.
 
 ```sh
 ./snapclient-go --headless ws://10.0.0.226:1780
 ```
 
 Stop with Ctrl+C. The final log reports how many audio frames the playout callback rendered. Run `./snapclient-go --help` for the full CLI.
+
+## Track metadata
+
+The client logs a `Now playing` entry when the server reports a new title, artist, or album for the stream assigned to the client's group. It checks `Server.GetStatus` every three seconds over HTTP. For WebSocket streaming it uses the same host and port as the audio connection. For TCP streaming it uses the server host on HTTP port 1780. Configure a different control endpoint with `--metadata-url`, or disable polling with `--metadata-url=off`.
+
+Credentials in the audio URL also apply to the default control endpoint. A custom metadata URL uses its own credentials when supplied. Audio playback continues if the control endpoint is unavailable or the stream has no track metadata.

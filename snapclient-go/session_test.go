@@ -142,3 +142,58 @@ func sendPCM(conn net.Conn) error {
 func wireField(dst, data []byte) []byte {
 	return append(le.AppendUint32(dst, uint32(len(data))), data...)
 }
+
+func TestSessionCancelsBlockedHello(t *testing.T) {
+	s, _, ctx, stop := testSession(t)
+	defer s.output.close()
+	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	result := make(chan error, 1)
+	go func() { result <- s.run(ctx) }()
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("canceled session succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancel did not unblock TCP Hello")
+	}
+}
+
+func TestAudioDeviceRecoversFromStop(t *testing.T) {
+	s, _, _, stop := testSession(t)
+	defer stop()
+	defer s.output.close()
+	s.format = sampleFormat{48000, 16, 2}
+	s.checkAudio()
+	if s.output.device == nil {
+		t.Fatal("missing output device")
+	}
+	if err := s.output.device.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	s.checkAudio()
+	if dev := s.output.device; dev == nil || !dev.IsStarted() {
+		t.Fatal("output did not restart after stopping")
+	}
+}
+
+func TestUnmatchedAndInvalidTimeRepliesDoNotRefreshWatchdog(t *testing.T) {
+	s, _, _, stop := testSession(t)
+	defer stop()
+	s.initTimePoll()
+	s.pendingTime[7] = struct{}{}
+	last := s.lastReply
+	for _, p := range []packet{
+		{refersTo: 8, sent: 100, arrived: 200, body: make([]byte, 8)},
+		{refersTo: 7, sent: 200, arrived: 100, body: make([]byte, 8)},
+	} {
+		if err := s.handleTime(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !s.lastReply.Equal(last) || s.syncReplies != 0 {
+		t.Fatal("invalid reply refreshed the watchdog")
+	}
+}
