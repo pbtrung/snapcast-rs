@@ -66,27 +66,35 @@ type client struct {
 	clock  clockSync
 }
 
-func (c *client) run(ctx context.Context) {
-	failures := 0
-	for ctx.Err() == nil {
+const (
+	reconnectLimit = 5
+	reconnectDelay = 30 * time.Second
+)
+
+func (c *client) run(ctx context.Context) error {
+	for retries := 0; ctx.Err() == nil; retries++ {
 		connected, err := c.connect(ctx)
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if connected {
-			failures = 0
+			retries = 0
 		}
-		logDisconnect(failures, err)
-		failures = min(30, failures+1)
+		logDisconnect(retries, err)
+		if retries == reconnectLimit {
+			return fmt.Errorf("connection failed after %d retries: %w", retries, err)
+		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(time.Duration(failures) * time.Second):
+			return nil
+		case <-time.After(reconnectDelay):
 		}
 	}
+	return nil
 }
 
-func logDisconnect(failures int, err error) {
-	if failures == 0 {
+func logDisconnect(retries int, err error) {
+	if retries == 0 {
 		logs.controller.Warn("Connection ended", "error", err)
 	} else {
 		logs.controller.Debug("Reconnect failed", "error", err)

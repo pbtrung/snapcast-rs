@@ -7,10 +7,31 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 const mockClockOffset = 20_000_000
+
+func TestClientStopsAfterFiveRetries(t *testing.T) {
+	old := logs.controller
+	logs.controller = componentLog(io.Discard, nil, "controller")
+	t.Cleanup(func() { logs.controller = old })
+
+	synctest.Test(t, func(t *testing.T) {
+		// An out-of-range port fails immediately without a network connection.
+		c := client{target: endpoint{scheme: "tcp", address: "127.0.0.1:65536"}}
+		ctx, cancel := context.WithTimeout(context.Background(), 151*time.Second)
+		defer cancel()
+		start := time.Now()
+		if err := c.run(ctx); err == nil {
+			t.Fatal("expected the client to report retry exhaustion")
+		}
+		if elapsed := time.Since(start); elapsed != 150*time.Second {
+			t.Errorf("client stopped after %v, want 150s for five 30s waits", elapsed)
+		}
+	})
+}
 
 func TestSessionStreamsPCMOverTCP(t *testing.T) {
 	s, peer, ctx, stop := testSession(t)

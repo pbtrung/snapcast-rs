@@ -151,10 +151,10 @@ func runClient(args []string, opt options, target endpoint, audio audioDevice) e
 	defer cancel()
 	c := client{opt: opt, target: target, output: audio, mix: mix}
 	defer c.output.close()
-	c.run(ctx)
+	err = c.run(ctx)
 	notifyService("STOPPING=1")
 	logs.controller.Info("Stopped", "rendered_frames", c.output.play.renderedFrames())
-	return nil
+	return err
 }
 
 func warnCompatibility(opt options) {
