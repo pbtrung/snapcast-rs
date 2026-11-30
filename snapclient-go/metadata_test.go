@@ -12,7 +12,7 @@ const metadataFixture = `{"id":1,"result":{"server":{
 	"groups":[{"stream_id":"radio","clients":[{"id":"speaker","connected":true}]},
 	{"stream_id":"album","clients":[{"id":"speaker#2","connected":true},{"id":"offline","connected":false}]}],
 	"streams":[{"id":"radio","properties":{"metadata":{"title":"Radio","artist":"DJ"}}},
-	{"id":"album","properties":{"metadata":{"title":"Song","artist":["One","Two"],"album":"Album"}}}]
+	{"id":"album","properties":{"metadata":{"title":"Song","artist":["One","Two"],"album":"Album","duration":2488.48,"url":"https://example.com/track"}}}]
 }}}`
 
 func TestMetadataMatchesClientInstance(t *testing.T) {
@@ -20,8 +20,8 @@ func TestMetadataMatchesClientInstance(t *testing.T) {
 		client string
 		want   trackInfo
 	}{
-		{"speaker", trackInfo{"radio", "Radio", "DJ", ""}},
-		{"speaker#2", trackInfo{"album", "Song", "One, Two", "Album"}},
+		{"speaker", trackInfo{stream: "radio", title: "Radio", artist: "DJ"}},
+		{"speaker#2", trackInfo{stream: "album", title: "Song", artist: "One, Two", album: "Album", duration: "41:28", url: "https://example.com/track"}},
 		{"offline", trackInfo{}},
 		{"unrelated", trackInfo{}},
 	} {
@@ -101,10 +101,10 @@ func TestTrackDisplayShowsChangesOnce(t *testing.T) {
 	logs.stream = componentLog(&buffer, nil, "stream")
 	t.Cleanup(func() { logs.stream = old })
 	var display trackDisplay
-	first := trackInfo{"a", "One", "The Artist", "Album"}
+	first := trackInfo{stream: "a", title: "One", artist: "The Artist", album: "Album"}
 	display.update(first, nil)
 	display.update(first, nil)
-	display.update(trackInfo{"b", "Two", "", ""}, nil)
+	display.update(trackInfo{stream: "b", title: "Two"}, nil)
 	display.update(trackInfo{}, nil)
 	display.update(trackInfo{}, nil)
 	output := buffer.String()
@@ -113,5 +113,37 @@ func TestTrackDisplayShowsChangesOnce(t *testing.T) {
 	}
 	if !strings.Contains(output, "title=One") || !strings.Contains(output, "title=Two") {
 		t.Fatalf("missing changed title: %s", output)
+	}
+}
+
+func TestMetadataDuration(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"0", "00:00"}, {"6.95", "00:06"}, {"59", "00:59"}, {"60", "01:00"},
+		{"2488.48", "41:28"}, {"3599.99", "59:59"}, {"3600", "01:00:00"},
+		{"90061", "25:01:01"}, {`"65.5"`, "01:05"}, {"", ""}, {"null", ""},
+		{"-1", ""}, {"true", ""}, {`"unknown"`, ""}, {"1e40", ""},
+	} {
+		if got := metadataDuration(json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("metadataDuration(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestTrackDisplayFormatsURLDurationAndUnknownFields(t *testing.T) {
+	var buffer strings.Builder
+	old := logs.stream
+	logs.stream = componentLog(&buffer, nil, "stream")
+	t.Cleanup(func() { logs.stream = old })
+	var display trackDisplay
+	display.update(trackInfo{stream: "a", duration: "01:00:00", url: "https://example.com/track"}, nil)
+	display.update(trackInfo{stream: "a", title: "Other"}, nil)
+	output := buffer.String()
+	for _, field := range []string{
+		`title="Unknown Title"`, `artist="Unknown Artist"`, `album="Unknown Album"`,
+		"duration=01:00:00", "url=https://example.com/track", `duration="Unknown Duration"`, `url="Unknown URL"`,
+	} {
+		if !strings.Contains(output, field) {
+			t.Errorf("missing %s in %s", field, output)
+		}
 	}
 }

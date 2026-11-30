@@ -54,6 +54,6 @@ Stop with Ctrl+C. The final log reports how many audio frames the playout callba
 
 ## Track metadata
 
-The client logs a `Now playing` entry when the server reports a new title, artist, or album for the stream assigned to the client's group. It checks `Server.GetStatus` every three seconds over HTTP. For WebSocket streaming it uses the same host and port as the audio connection. For TCP streaming it uses the server host on HTTP port 1780. Configure a different control endpoint with `--metadata-url`, or disable polling with `--metadata-url=off`.
+The client logs a `Now playing` entry when the server reports updated metadata for the stream assigned to the client's group. It displays the title, artist, album, duration, and URL, with an `Unknown …` label for each missing field. Durations use `MM:SS` under one hour and `HH:MM:SS` from one hour onward. It checks `Server.GetStatus` every three seconds over HTTP. For WebSocket streaming it uses the same host and port as the audio connection. For TCP streaming it uses the server host on HTTP port 1780. Configure a different control endpoint with `--metadata-url`, or disable polling with `--metadata-url=off`.
 
 Credentials in the audio URL also apply to the default control endpoint. A custom metadata URL uses its own credentials when supplied. Audio playback continues if the control endpoint is unavailable or the stream has no track metadata.

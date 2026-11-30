@@ -187,18 +187,70 @@ func (s streamStatus) trackFor(clientID string) trackInfo {
 	streamID := s.streamFor(clientID)
 	for _, stream := range s.Streams {
 		if streamID != "" && stream.ID == streamID {
-			meta := stream.Properties.Metadata
-			return trackInfo{streamID, metadataText(meta["title"]), metadataText(meta["artist"]), metadataText(meta["album"])}
+			return parseTrack(streamID, stream.Properties.Metadata)
 		}
 	}
 	return trackInfo{}
 }
 
-type trackInfo struct {
-	stream, title, artist, album string
+func parseTrack(stream string, meta map[string]json.RawMessage) trackInfo {
+	return trackInfo{
+		stream:   stream,
+		title:    metadataText(meta["title"]),
+		artist:   metadataText(meta["artist"]),
+		album:    metadataText(meta["album"]),
+		duration: metadataDuration(meta["duration"]),
+		url:      metadataURL(meta["url"]),
+	}
 }
 
-func (t trackInfo) present() bool { return t.title != "" || t.artist != "" || t.album != "" }
+type trackInfo struct {
+	stream, title, artist, album, duration, url string
+}
+
+func (t trackInfo) present() bool {
+	return t.title != "" || t.artist != "" || t.album != "" || t.duration != "" || t.url != ""
+}
+
+func metadataURL(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
+func metadataDuration(raw json.RawMessage) string {
+	var number json.Number
+	if err := json.Unmarshal(raw, &number); err != nil {
+		return ""
+	}
+	seconds, err := number.Float64()
+	if err != nil || seconds < 0 || !(seconds < 1<<63) {
+		return ""
+	}
+	total := int64(seconds)
+	if total >= 3600 {
+		return fmt.Sprintf("%02d:%02d:%02d", total/3600, total/60%60, total%60)
+	}
+	return fmt.Sprintf("%02d:%02d", total/60, total%60)
+}
+
+func (t trackInfo) log() {
+	logs.stream.Info("Now playing", "stream", t.stream,
+		"title", metadataOr(t.title, "Unknown Title"),
+		"artist", metadataOr(t.artist, "Unknown Artist"),
+		"album", metadataOr(t.album, "Unknown Album"),
+		"duration", metadataOr(t.duration, "Unknown Duration"),
+		"url", metadataOr(t.url, "Unknown URL"))
+}
+
+func metadataOr(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
 
 type trackDisplay struct {
 	last      trackInfo
@@ -219,7 +271,7 @@ func (d *trackDisplay) update(track trackInfo, err error) {
 	}
 	d.succeeded, d.failed = true, false
 	if track != d.last && track.present() {
-		logs.stream.Info("Now playing", "stream", track.stream, "title", track.title, "artist", track.artist, "album", track.album)
+		track.log()
 	} else if !track.present() && d.last.present() {
 		logs.stream.Info("Track metadata cleared", "stream", d.last.stream)
 	}
