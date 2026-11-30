@@ -8,3 +8,4 @@
 *.log
 .cargo/config.toml
 .kiro/
+/snapclient-go/snapclient-go

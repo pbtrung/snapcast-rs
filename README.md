@@ -4,6 +4,10 @@
 
 A Rust reimplementation of [Snapcast](https://github.com/snapcast/snapcast), the multiroom audio system by [Johannes Pohl (badaix)](https://github.com/badaix), which synchronizes playback across devices with sub-millisecond precision. The library crates implement the protocol, codecs and time sync without owning any audio device, port or file. The `snapserver-rs` and `snapclient-rs` binaries wrap them as standalone replacements for TCP-based Snapcast setups. They interoperate with the original C++ Snapcast.
 
+## Go client
+
+[`snapclient-go`](snapclient-go/README.md) plays PCM, FLAC, and Opus streams over TCP and WebSocket. Run `make -C snapclient-go release` to build the stripped Go binary. The Go client README covers Arch Linux dependencies and usage.
+
 ## Key Features
 
 - **Dynamic Audio Pipeline**: The client automatically re-initializes the audio device when the server changes sample rate or channels.
