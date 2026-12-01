@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -61,7 +62,7 @@ func (s *session) beginMetadata(ctx context.Context, clientID string) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		target.watch(ctx, clientID)
+		target.watch(ctx, clientID, s.logs.stream)
 	}()
 	return func() {
 		cancel()
@@ -69,8 +70,8 @@ func (s *session) beginMetadata(ctx context.Context, clientID string) func() {
 	}
 }
 
-func (m metadataEndpoint) watch(ctx context.Context, clientID string) {
-	var display trackDisplay
+func (m metadataEndpoint) watch(ctx context.Context, clientID string, logger *slog.Logger) {
+	display := trackDisplay{logger: logger}
 	for ctx.Err() == nil {
 		track, err := m.lookup(ctx, clientID)
 		if ctx.Err() != nil {
@@ -85,7 +86,7 @@ func (m metadataEndpoint) watch(ctx context.Context, clientID string) {
 	}
 }
 
-func (m metadataEndpoint) lookup(ctx context.Context, clientID string) (trackInfo, error) {
+func (m metadataEndpoint) lookup(ctx context.Context, clientID string) (track trackInfo, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := m.statusRequest(ctx)
@@ -96,7 +97,11 @@ func (m metadataEndpoint) lookup(ctx context.Context, clientID string) (trackInf
 	if err != nil {
 		return trackInfo{}, metadataRequestError(err)
 	}
-	defer res.Body.Close()
+	defer func() {
+		if closeErr := res.Body.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	if res.StatusCode != http.StatusOK {
 		return trackInfo{}, fmt.Errorf("metadata HTTP status %d", res.StatusCode)
 	}
@@ -236,8 +241,8 @@ func metadataDuration(raw json.RawMessage) string {
 	return fmt.Sprintf("%02d:%02d", total/60, total%60)
 }
 
-func (t trackInfo) log() {
-	logs.stream.Info("Now playing", "stream", t.stream,
+func (t trackInfo) log(logger *slog.Logger) {
+	logger.Info("Now playing", "stream", t.stream,
 		"title", metadataOr(t.title, "Unknown Title"),
 		"artist", metadataOr(t.artist, "Unknown Artist"),
 		"album", metadataOr(t.album, "Unknown Album"),
@@ -253,6 +258,7 @@ func metadataOr(value, fallback string) string {
 }
 
 type trackDisplay struct {
+	logger    *slog.Logger
 	last      trackInfo
 	succeeded bool
 	failed    bool
@@ -261,19 +267,19 @@ type trackDisplay struct {
 func (d *trackDisplay) update(track trackInfo, err error) {
 	if err != nil {
 		if !d.failed {
-			logs.stream.Debug("Track metadata unavailable", "error", err)
+			d.logger.Debug("Track metadata unavailable", "error", err)
 		}
 		d.failed = true
 		return
 	}
 	if !d.succeeded || d.failed {
-		logs.stream.Debug("Track metadata available")
+		d.logger.Debug("Track metadata available")
 	}
 	d.succeeded, d.failed = true, false
 	if track != d.last && track.present() {
-		track.log()
+		track.log(d.logger)
 	} else if !track.present() && d.last.present() {
-		logs.stream.Info("Track metadata cleared", "stream", d.last.stream)
+		d.logger.Info("Track metadata cleared", "stream", d.last.stream)
 	}
 	d.last = track
 }

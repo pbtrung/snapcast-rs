@@ -6,26 +6,28 @@ import (
 	"strings"
 )
 
-var logs struct {
+type clientLogs struct {
 	controller, connection, stream, clock, player, mixer *slog.Logger
 }
 
-func setupLogs(opt options) (func(), error) {
+func setupLogs(opt options) (clientLogs, func(), error) {
 	writer, closeLog, err := logWriter(opt.logsink)
 	if err != nil {
-		return closeLog, err
+		return clientLogs{}, closeLog, err
 	}
 	levels, valid := parseLogFilter(opt.logfilter)
-	logs.controller = componentLog(writer, levels, "controller")
-	logs.connection = componentLog(writer, levels, "connection")
-	logs.stream = componentLog(writer, levels, "stream")
-	logs.clock = componentLog(writer, levels, "timeprovider")
-	logs.player = componentLog(writer, levels, "player")
-	logs.mixer = componentLog(writer, levels, "mixer")
+	logs := clientLogs{
+		controller: componentLog(writer, levels, "controller"),
+		connection: componentLog(writer, levels, "connection"),
+		stream:     componentLog(writer, levels, "stream"),
+		clock:      componentLog(writer, levels, "timeprovider"),
+		player:     componentLog(writer, levels, "player"),
+		mixer:      componentLog(writer, levels, "mixer"),
+	}
 	if !valid {
 		logs.controller.Warn("Invalid log filter, using *:info", "filter", opt.logfilter)
 	}
-	return closeLog, nil
+	return logs, closeLog, nil
 }
 
 func componentLog(w io.Writer, levels map[string]slog.Level, component string) *slog.Logger {

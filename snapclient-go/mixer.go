@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"os/exec"
 	"runtime"
@@ -17,18 +18,18 @@ type mixer struct {
 	gain                 float32
 }
 
-func chooseMixer(opt options) (mixer, error) {
+func chooseMixer(ctx context.Context, opt options, logger *slog.Logger) (mixer, error) {
 	mode, param, _ := strings.Cut(opt.mixer, ":")
 	switch mode {
 	case "none":
 		return mixer{mode: mode, gain: 1}, nil
 	case "hardware":
 		if runtime.GOOS == "linux" && !opt.headless {
-			return hardwareMixer(param)
+			return hardwareMixer(ctx, param)
 		}
-		logs.mixer.Warn("Using software mixer on this output")
+		logger.Warn("Using software mixer on this output")
 	case "script":
-		logs.mixer.Warn("Using software mixer for script mode")
+		logger.Warn("Using software mixer for script mode")
 	case "software":
 		return softwareMixer(param), nil
 	default:
@@ -52,11 +53,11 @@ func softwareMixer(arg string) mixer {
 	return mixer{mode: "software", curve: curve, parameter: value, gain: 1}
 }
 
-func (m *mixer) apply(volume uint16, mute bool) {
+func (m *mixer) apply(ctx context.Context, logger *slog.Logger, volume uint16, mute bool) {
 	volume = min(volume, 100)
 	switch m.mode {
 	case "hardware":
-		m.setHardware(volume, mute)
+		m.setHardware(ctx, logger, volume, mute)
 	case "software":
 		value := float64(volume) / 100
 		switch {
@@ -71,15 +72,15 @@ func (m *mixer) apply(volume uint16, mute bool) {
 	}
 }
 
-func hardwareMixer(control string) (mixer, error) {
+func hardwareMixer(ctx context.Context, control string) (mixer, error) {
 	if _, err := exec.LookPath("amixer"); err != nil {
 		return mixer{}, fmt.Errorf("hardware mixer requires amixer: %w", err)
 	}
 	if control == "" {
 		control = "Master"
-		if _, err := amixer("sget", control); err != nil {
-			out, _ := amixer("scontrols")
-			if _, rest, ok := strings.Cut(string(out), "'"); ok {
+		if _, err := amixer(ctx, "sget", control); err != nil && ctx.Err() == nil {
+			out, err := amixer(ctx, "scontrols")
+			if _, rest, ok := strings.Cut(string(out), "'"); err == nil && ok {
 				control, _, _ = strings.Cut(rest, "'")
 			}
 		}
@@ -87,10 +88,12 @@ func hardwareMixer(control string) (mixer, error) {
 	return mixer{mode: "hardware", control: control, gain: 1}, nil
 }
 
-func (m *mixer) setHardware(volume uint16, mute bool) {
-	out, err := amixer("sget", m.control)
+func (m *mixer) setHardware(ctx context.Context, logger *slog.Logger, volume uint16, mute bool) {
+	out, err := amixer(ctx, "sget", m.control)
 	if err != nil {
-		logs.mixer.Warn("Reading hardware mixer", "control", m.control, "error", err)
+		if ctx.Err() == nil {
+			logger.Warn("Reading hardware mixer", "control", m.control, "error", err)
+		}
 		return
 	}
 	level := fmt.Sprintf("%d%%", volume)
@@ -102,7 +105,9 @@ func (m *mixer) setHardware(volume uint16, mute bool) {
 	} else {
 		args = append(args, level)
 	}
-	m.reportHardwareError(args)
+	if _, err := amixer(ctx, args...); err != nil && ctx.Err() == nil {
+		logger.Warn("Setting hardware mixer", "control", m.control, "error", err)
+	}
 }
 
 func switchState(mute bool) string {
@@ -112,14 +117,8 @@ func switchState(mute bool) string {
 	return "unmute"
 }
 
-func (m *mixer) reportHardwareError(args []string) {
-	if _, err := amixer(args...); err != nil {
-		logs.mixer.Warn("Setting hardware mixer", "control", m.control, "error", err)
-	}
-}
-
-func amixer(args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+func amixer(ctx context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	return exec.CommandContext(ctx, "amixer", args...).Output()
 }

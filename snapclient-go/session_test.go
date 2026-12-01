@@ -14,13 +14,12 @@ import (
 const mockClockOffset = 20_000_000
 
 func TestClientStopsAfterFiveRetries(t *testing.T) {
-	old := logs.controller
-	logs.controller = componentLog(io.Discard, nil, "controller")
-	t.Cleanup(func() { logs.controller = old })
-
 	synctest.Test(t, func(t *testing.T) {
 		// An out-of-range port fails immediately without a network connection.
-		c := client{target: endpoint{scheme: "tcp", address: "127.0.0.1:65536"}}
+		c := client{
+			target: endpoint{scheme: "tcp", address: "127.0.0.1:65536"},
+			logs:   clientLogs{controller: componentLog(io.Discard, nil, "controller")},
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 151*time.Second)
 		defer cancel()
 		start := time.Now()
@@ -57,9 +56,11 @@ func TestSessionStreamsPCMOverTCP(t *testing.T) {
 func testSession(t *testing.T) (*session, net.Conn, context.Context, context.CancelFunc) {
 	t.Helper()
 	opt := options{headless: true, instance: 2, hostID: "go-test", logsink: "null", logfilter: "*:off"}
-	if _, err := setupLogs(opt); err != nil {
+	logs, closeLog, err := setupLogs(opt)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(closeLog)
 	a, b := net.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	stop := func() {
@@ -67,7 +68,7 @@ func testSession(t *testing.T) (*session, net.Conn, context.Context, context.Can
 		_ = a.Close()
 		_ = b.Close()
 	}
-	c := &client{opt: opt, output: audioDevice{options: opt, play: &playout{}}, mix: softwareMixer("")}
+	c := &client{opt: opt, output: audioDevice{options: opt, play: &playout{}}, mix: softwareMixer(""), logs: logs}
 	return &session{client: c, transport: transport{tcp: a}}, b, ctx, stop
 }
 
@@ -165,21 +166,25 @@ func wireField(dst, data []byte) []byte {
 }
 
 func TestSessionCancelsBlockedHello(t *testing.T) {
-	s, _, ctx, stop := testSession(t)
-	defer s.output.close()
-	defer stop()
-	ctx, cancel := context.WithCancel(ctx)
-	result := make(chan error, 1)
-	go func() { result <- s.run(ctx) }()
-	cancel()
-	select {
-	case err := <-result:
-		if err == nil {
-			t.Fatal("canceled session succeeded")
+	synctest.Test(t, func(t *testing.T) {
+		s, _, ctx, stop := testSession(t)
+		defer s.output.close()
+		defer stop()
+		ctx, cancel := context.WithCancel(ctx)
+		result := make(chan error, 1)
+		go func() { result <- s.run(ctx) }()
+		// The peer never reads, so the Hello write is blocked on the pipe.
+		synctest.Wait()
+		cancel()
+		select {
+		case err := <-result:
+			if err == nil {
+				t.Fatal("canceled session succeeded")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("cancel did not unblock TCP Hello")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("cancel did not unblock TCP Hello")
-	}
+	})
 }
 
 func TestAudioDeviceRecoversFromStop(t *testing.T) {

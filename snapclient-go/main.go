@@ -26,8 +26,9 @@ type options struct {
 func cliFlags(opt *options) *pflag.FlagSet {
 	fs := pflag.NewFlagSet("snapclient-go", pflag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: snapclient-go [options] tcp://host[:port] | ws://host[:port]")
-		fs.PrintDefaults()
+		if _, err := fmt.Fprintln(fs.Output(), "Usage: snapclient-go [options] tcp://host[:port] | ws://host[:port]"); err == nil {
+			fs.PrintDefaults()
+		}
 	}
 	fs.BoolVarP(&opt.version, "version", "v", false, "Print version")
 	fs.Uint32VarP(&opt.instance, "instance", "i", 1, "Instance ID")
@@ -112,7 +113,7 @@ func run(args []string) error {
 	if opt.version {
 		return printVersion()
 	}
-	closeLog, err := setupLogs(opt)
+	logs, closeLog, err := setupLogs(opt)
 	if err != nil {
 		return err
 	}
@@ -122,7 +123,7 @@ func run(args []string) error {
 		defer audio.close()
 		return listAudio(&audio)
 	}
-	return runClient(args, opt, target, audio)
+	return runClient(args, opt, target, audio, logs)
 }
 
 func printVersion() error {
@@ -137,27 +138,30 @@ func listAudio(audio *audioDevice) error {
 	return audio.list()
 }
 
-func runClient(args []string, opt options, target endpoint, audio audioDevice) error {
-	mix, err := chooseMixer(opt)
+func runClient(args []string, opt options, target endpoint, audio audioDevice, logs clientLogs) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), shutdownSignals()...)
+	defer cancel()
+	mix, err := chooseMixer(ctx, opt, logs.mixer)
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	parent, err := daemonize(args, opt)
+	parent, err := daemonize(args, opt, logs.controller)
 	if parent || err != nil {
 		return err
 	}
-	warnCompatibility(opt)
-	ctx, cancel := signal.NotifyContext(context.Background(), shutdownSignals()...)
-	defer cancel()
-	c := client{opt: opt, target: target, output: audio, mix: mix}
+	warnCompatibility(opt, logs)
+	c := client{opt: opt, target: target, output: audio, mix: mix, logs: logs}
 	defer c.output.close()
 	err = c.run(ctx)
-	notifyService("STOPPING=1")
+	c.notifyService("STOPPING=1")
 	logs.controller.Info("Stopped", "rendered_frames", c.output.play.renderedFrames())
 	return err
 }
 
-func warnCompatibility(opt options) {
+func warnCompatibility(opt options, logs clientLogs) {
 	if opt.player != "" {
 		logs.player.Warn("The output backend is selected automatically", "player", opt.player)
 	}

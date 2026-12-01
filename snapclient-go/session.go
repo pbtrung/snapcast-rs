@@ -64,6 +64,7 @@ type client struct {
 	output audioDevice
 	mix    mixer
 	clock  clockSync
+	logs   clientLogs
 }
 
 const (
@@ -80,7 +81,7 @@ func (c *client) run(ctx context.Context) error {
 		if connected {
 			retries = 0
 		}
-		logDisconnect(retries, err)
+		c.logDisconnect(retries, err)
 		if retries == reconnectLimit {
 			return fmt.Errorf("connection failed after %d retries: %w", retries, err)
 		}
@@ -93,11 +94,11 @@ func (c *client) run(ctx context.Context) error {
 	return nil
 }
 
-func logDisconnect(retries int, err error) {
+func (c *client) logDisconnect(retries int, err error) {
 	if retries == 0 {
-		logs.controller.Warn("Connection ended", "error", err)
+		c.logs.controller.Warn("Connection ended", "error", err)
 	} else {
-		logs.controller.Debug("Reconnect failed", "error", err)
+		c.logs.controller.Debug("Reconnect failed", "error", err)
 	}
 }
 
@@ -110,7 +111,7 @@ func (c *client) connect(ctx context.Context) (bool, error) {
 	c.clock.reconnect()
 	c.output.play.setClock(c.clock.line, c.clock.ready())
 	s := session{client: c, transport: t}
-	logs.connection.Info("Connected", "server", c.target.scheme+"://"+c.target.address)
+	c.logs.connection.Info("Connected", "server", c.target.scheme+"://"+c.target.address)
 	err = s.run(ctx)
 	return s.settings != nil, err
 }
@@ -198,7 +199,7 @@ func (s *session) handshake(ctx context.Context, rx <-chan incoming) error {
 		case <-timeout.C:
 			return fmt.Errorf("no ServerSettings within 5 seconds of Hello")
 		case result, ok := <-rx:
-			if err := s.handleIncoming(result, ok); err != nil {
+			if err := s.handleIncoming(ctx, result, ok); err != nil {
 				return err
 			}
 		}
@@ -215,7 +216,7 @@ func (s *session) receive(ctx context.Context, rx <-chan incoming) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case result, ok := <-rx:
-			if err := s.handleIncoming(result, ok); err != nil {
+			if err := s.handleIncoming(ctx, result, ok); err != nil {
 				return err
 			}
 		case <-tick.C:
@@ -266,20 +267,20 @@ func (s *session) syncInterval() time.Duration {
 	return interval*9/10 + rand.N(interval/5)
 }
 
-func (s *session) handleIncoming(result incoming, ok bool) error {
+func (s *session) handleIncoming(ctx context.Context, result incoming, ok bool) error {
 	if !ok {
 		return io.EOF
 	}
 	if result.err != nil {
 		return result.err
 	}
-	return s.handlePacket(result.packet)
+	return s.handlePacket(ctx, result.packet)
 }
 
-func (s *session) handlePacket(p packet) error {
+func (s *session) handlePacket(ctx context.Context, p packet) error {
 	switch p.kind {
 	case msgConfig:
-		return s.applySettings(p.body)
+		return s.applySettings(ctx, p.body)
 	case msgCodec:
 		return s.applyCodec(p.body)
 	case msgChunk:
@@ -313,7 +314,7 @@ func (s *session) acceptTime(p packet) {
 	s.syncReplies++
 	s.output.play.setClock(s.clock.line, s.clock.ready())
 	if !ready && s.clock.ready() {
-		logs.clock.Info("Clock synchronized", "offset_ms", s.clock.line.at(p.arrived)/1000)
+		s.logs.clock.Info("Clock synchronized", "offset_ms", s.clock.line.at(p.arrived)/1000)
 	}
 	s.notifyReady()
 }
@@ -321,6 +322,12 @@ func (s *session) acceptTime(p packet) {
 func (s *session) notifyReady() {
 	if !s.readySent && s.syncReplies >= 50 && s.clock.ready() && s.output.device != nil {
 		s.readySent = true
-		notifyService("READY=1")
+		s.notifyService("READY=1")
+	}
+}
+
+func (c *client) notifyService(message string) {
+	if err := notifyService(message); err != nil {
+		c.logs.controller.Debug("Notifying service manager", "error", err)
 	}
 }

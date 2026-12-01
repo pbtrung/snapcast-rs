@@ -1,23 +1,24 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"time"
 )
 
-func (s *session) applySettings(body []byte) error {
+func (s *session) applySettings(ctx context.Context, body []byte) error {
 	settings := serverSettings{Volume: 100}
 	if err := decodeJSON(body, &settings); err != nil {
 		return err
 	}
 	if s.settings == nil || s.settings.Volume != settings.Volume || s.settings.Muted != settings.Muted {
-		s.mix.apply(settings.Volume, settings.Muted)
-		logs.mixer.Info("Volume changed", "volume", settings.Volume, "muted", settings.Muted)
-		notifyService(fmt.Sprintf("STATUS=Volume: %d%% (muted: %t)", settings.Volume, settings.Muted))
+		s.mix.apply(ctx, s.logs.mixer, settings.Volume, settings.Muted)
+		s.logs.mixer.Info("Volume changed", "volume", settings.Volume, "muted", settings.Muted)
+		s.notifyService(fmt.Sprintf("STATUS=Volume: %d%% (muted: %t)", settings.Volume, settings.Muted))
 	}
 	if s.settings == nil || *s.settings != settings {
-		logs.controller.Info("Server settings", "buffer_ms", settings.BufferMS, "latency_ms", settings.Latency)
+		s.logs.controller.Info("Server settings", "buffer_ms", settings.BufferMS, "latency_ms", settings.Latency)
 	}
 	s.settings = &settings
 	buffer := max(0, int64(settings.BufferMS)-int64(settings.Latency)-int64(s.opt.latency))
@@ -40,7 +41,7 @@ func (s *session) applyCodec(body []byte) error {
 	}
 	s.decode, s.seenAudio = decode, false
 	s.codec, s.format = string(codec), format
-	logs.stream.Info("Codec initialized", "codec", s.codec, "format", s.format)
+	s.logs.stream.Info("Codec initialized", "codec", s.codec, "format", s.format)
 	s.startAudio()
 	return nil
 }
@@ -49,12 +50,12 @@ func (s *session) startAudio() {
 	if err := s.output.start(s.format); err != nil {
 		s.output.close()
 		s.retryOutput = time.Now().Add(2 * time.Second)
-		logs.player.Warn("Audio output unavailable", "error", err)
-		notifyService("STATUS=Audio output unavailable")
+		s.logs.player.Warn("Audio output unavailable", "error", err)
+		s.notifyService("STATUS=Audio output unavailable")
 		return
 	}
 	s.retryOutput = time.Time{}
-	notifyService(fmt.Sprintf("STATUS=Playing %s (%s)", s.codec, s.format))
+	s.notifyService(fmt.Sprintf("STATUS=Playing %s (%s)", s.codec, s.format))
 	s.notifyReady()
 }
 
@@ -78,12 +79,12 @@ func (s *session) handleChunk(body []byte) error {
 	}
 	samples, err := s.decode(data)
 	if err != nil {
-		logs.stream.Debug("Audio chunk could not be decoded", "error", err)
+		s.logs.stream.Debug("Audio chunk could not be decoded", "error", err)
 		return nil
 	}
 	if len(samples) > 0 && !s.seenAudio {
 		s.seenAudio = true
-		logs.stream.Info("Decoded audio", "samples", len(samples))
+		s.logs.stream.Info("Decoded audio", "samples", len(samples))
 	}
 	s.output.play.push(readTime(body), samples)
 	return nil
@@ -104,6 +105,6 @@ func (s *session) handleServerError(body []byte) error {
 	if s.settings == nil {
 		return fmt.Errorf("server rejected Hello: %s: %s (code %d)", name, message, le.Uint32(body))
 	}
-	logs.controller.Error("Server error", "name", string(name), "message", string(message), "code", le.Uint32(body))
+	s.logs.controller.Error("Server error", "name", string(name), "message", string(message), "code", le.Uint32(body))
 	return nil
 }

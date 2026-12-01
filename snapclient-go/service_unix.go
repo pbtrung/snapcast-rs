@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -20,7 +21,7 @@ func addServiceFlags(fs *pflag.FlagSet, opt *options) {
 	fs.StringVar(&opt.user, "user", "", "Compatibility option for the daemon user")
 }
 
-func daemonize(args []string, opt options) (bool, error) {
+func daemonize(args []string, opt options, logger *slog.Logger) (bool, error) {
 	if opt.daemon == "" {
 		return false, nil
 	}
@@ -30,7 +31,7 @@ func daemonize(args []string, opt options) (bool, error) {
 	}
 	if os.Getenv("SNAPCLIENT_GO_DAEMON") == "1" {
 		if err := syscall.Setpriority(syscall.PRIO_PROCESS, 0, min(19, max(-20, priority))); err != nil {
-			logs.controller.Warn("Setting daemon priority", "error", err)
+			logger.Warn("Setting daemon priority", "error", err)
 		}
 		return false, nil
 	}
@@ -56,15 +57,25 @@ func shutdownSignals() []os.Signal {
 	return []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
 }
 
-func notifyService(message string) {
+func notifyService(message string) (err error) {
 	path := os.Getenv("NOTIFY_SOCKET")
 	if path == "" {
-		return
+		return nil
 	}
-	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: path, Net: "unixgram"})
-	if err == nil {
-		defer conn.Close()
-		_ = conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
-		_, _ = conn.Write([]byte(message))
+	deadline := time.Now().Add(100 * time.Millisecond)
+	dialer := net.Dialer{Deadline: deadline}
+	conn, err := dialer.Dial("unixgram", path)
+	if err != nil {
+		return err
 	}
+	defer func() {
+		if closeErr := conn.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	if err := conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	_, err = conn.Write([]byte(message))
+	return err
 }

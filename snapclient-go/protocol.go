@@ -76,7 +76,7 @@ func decodeHeader(h []byte) (packet, int, error) {
 	}
 	n := le.Uint32(h[22:])
 	if n > maxPayload {
-		return packet{}, 0, fmt.Errorf("Snapcast payload exceeds %d bytes", maxPayload)
+		return packet{}, 0, fmt.Errorf("payload exceeds the Snapcast limit of %d bytes", maxPayload)
 	}
 	return packet{kind: le.Uint16(h), refersTo: le.Uint16(h[4:]), sent: readTime(h[6:])}, int(n), nil
 }

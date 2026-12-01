@@ -96,11 +96,9 @@ func metadataHandler(t *testing.T) http.HandlerFunc {
 }
 
 func TestTrackDisplayShowsChangesOnce(t *testing.T) {
+	t.Parallel()
 	var buffer strings.Builder
-	old := logs.stream
-	logs.stream = componentLog(&buffer, nil, "stream")
-	t.Cleanup(func() { logs.stream = old })
-	var display trackDisplay
+	display := trackDisplay{logger: componentLog(&buffer, nil, "stream")}
 	first := trackInfo{stream: "a", title: "One", artist: "The Artist", album: "Album"}
 	display.update(first, nil)
 	display.update(first, nil)
@@ -130,11 +128,9 @@ func TestMetadataDuration(t *testing.T) {
 }
 
 func TestTrackDisplayFormatsURLDurationAndUnknownFields(t *testing.T) {
+	t.Parallel()
 	var buffer strings.Builder
-	old := logs.stream
-	logs.stream = componentLog(&buffer, nil, "stream")
-	t.Cleanup(func() { logs.stream = old })
-	var display trackDisplay
+	display := trackDisplay{logger: componentLog(&buffer, nil, "stream")}
 	display.update(trackInfo{stream: "a", duration: "01:00:00", url: "https://example.com/track"}, nil)
 	display.update(trackInfo{stream: "a", title: "Other"}, nil)
 	output := buffer.String()

@@ -39,7 +39,9 @@ func (a *audioDevice) list() error {
 		return err
 	}
 	for i, device := range devices {
-		fmt.Printf("%d: %s\n", i, device.Name())
+		if _, err := fmt.Printf("%d: %s\n", i, device.Name()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

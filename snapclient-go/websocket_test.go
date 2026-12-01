@@ -31,7 +31,10 @@ func loopbackHTTP(t *testing.T, handler http.Handler) *httptest.Server {
 }
 
 func TestWebSocketStreamingFrames(t *testing.T) {
-	server := loopbackHTTP(t, http.HandlerFunc(webSocketFixture(t)))
+	serverResult := make(chan error, 1)
+	server := loopbackHTTP(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		serverResult <- serveWebSocket(w, req)
+	}))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	client, err := dialServer(ctx, endpoint{scheme: "ws", address: server.Listener.Addr().String()})
@@ -46,25 +49,33 @@ func TestWebSocketStreamingFrames(t *testing.T) {
 	if err != nil || packet.kind != msgConfig || packet.arrived <= 0 || len(packet.body) != 1 {
 		t.Fatalf("bad response: %+v, %v", packet, err)
 	}
+	select {
+	case err := <-serverResult:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 }
 
-func webSocketFixture(t *testing.T) http.HandlerFunc {
-	return func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/stream" {
-			t.Errorf("unexpected WebSocket URL %q", req.URL.Path)
-		}
-		conn, err := websocket.Accept(w, req, nil)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.CloseNow()
-		ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
-		defer cancel()
-		if err := replyWebSocket(ctx, conn); err != nil {
-			t.Error(err)
-		}
+func serveWebSocket(w http.ResponseWriter, req *http.Request) (err error) {
+	if req.URL.Path != "/stream" {
+		http.NotFound(w, req)
+		return fmt.Errorf("unexpected WebSocket URL %q", req.URL.Path)
 	}
+	conn, err := websocket.Accept(w, req, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := conn.CloseNow(); err == nil && !errors.Is(closeErr, net.ErrClosed) {
+			err = closeErr
+		}
+	}()
+	ctx, cancel := context.WithTimeout(req.Context(), 2*time.Second)
+	defer cancel()
+	return replyWebSocket(ctx, conn)
 }
 
 func replyWebSocket(ctx context.Context, conn *websocket.Conn) error {
