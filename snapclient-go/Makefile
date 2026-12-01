@@ -1,7 +1,8 @@
 GO ?= go
+GOLANGCI_LINT ?= golangci-lint
 BINARY ?= snapclient-go
 
-.PHONY: all release test
+.PHONY: all release test lint
 all: release
 
 release:
@@ -9,3 +10,6 @@ release:
 
 test:
 	CGO_ENABLED=1 $(GO) test ./...
+
+lint:
+	CGO_ENABLED=1 $(GOLANGCI_LINT) run ./...

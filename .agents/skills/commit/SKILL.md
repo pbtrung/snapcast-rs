@@ -22,15 +22,30 @@ any commit, push or release operation.
    For partially staged files, avoid staging the whole file just to include
    formatting changes. Resolve genuinely ambiguous scope before committing.
 3. Check the proposed content. For Go client changes, review `gofmt` output
-   and run `go test ./...` and `go build ./...` from `snapclient-go/`.
-   Go build and test commands apply only to the Go client. Review Rust changes
-   statically and skip Rust compilation, lint builds, and tests. For shell
-   changes, use `bash -n` on the changed Bash scripts. Run
-   `git diff --check` and `git diff --cached --check`.
+   and run `make lint`, `go test ./...`, and `go build ./...` from
+   `snapclient-go/`. Review Rust changes statically and skip Rust compilation,
+   lint builds, and tests. For shell changes, use `bash -n` on the changed
+   Bash scripts. Run `git diff --check` and `git diff --cached --check`.
 4. Exclude build output (including `target/` and local Go binaries), private
    keys, credentials, and unrelated local files. Flag any such files already
    staged without changing the user's index.
 
+
+## Go review
+
+Write Go like an experienced Go engineer. Prefer straightforward, idiomatic
+code over elaborate abstraction and patterns borrowed from Java, Python, or
+enterprise OOP.
+
+- Prefer concrete types, small consumer-defined interfaces, and the standard
+  library. Verify package APIs against `go doc`, `gopls`, or their source.
+- Bound goroutine lifetimes and concurrency. Propagate `context.Context`, give
+  HTTP requests deadlines, and have the sending side own channel closure.
+- Use `errors.Is` and `errors.As` for error matching. Pass loggers and state
+  explicitly when their lifetime belongs to an instance. Fix the underlying
+  lint issue and handle errors where the caller can act on them.
+- Synchronize tests explicitly and exercise real implementations where practical.
+  Use benchmarks and `pprof` to justify optimizations.
 
 ## Stage and commit
 
