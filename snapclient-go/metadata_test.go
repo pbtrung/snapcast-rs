@@ -12,7 +12,7 @@ const metadataFixture = `{"id":1,"result":{"server":{
 	"groups":[{"stream_id":"radio","clients":[{"id":"speaker","connected":true}]},
 	{"stream_id":"album","clients":[{"id":"speaker#2","connected":true},{"id":"offline","connected":false}]}],
 	"streams":[{"id":"radio","properties":{"metadata":{"title":"Radio","artist":"DJ"}}},
-	{"id":"album","properties":{"metadata":{"title":"Song","artist":["One","Two"],"album":"Album","duration":2488.48,"url":"https://example.com/track"}}}]
+	{"id":"album","properties":{"metadata":{"title":"Song","artist":["One","Two"],"album":"Album","duration":2488.48,"url":"https://example.com/track%20one+two"}}}]
 }}}`
 
 func TestMetadataMatchesClientInstance(t *testing.T) {
@@ -21,7 +21,7 @@ func TestMetadataMatchesClientInstance(t *testing.T) {
 		want   trackInfo
 	}{
 		{"speaker", trackInfo{stream: "radio", title: "Radio", artist: "DJ"}},
-		{"speaker#2", trackInfo{stream: "album", title: "Song", artist: "One, Two", album: "Album", duration: "41:28", url: "https://example.com/track"}},
+		{"speaker#2", trackInfo{stream: "album", title: "Song", artist: "One, Two", album: "Album", duration: "41:28", url: "https://example.com/track one+two"}},
 		{"offline", trackInfo{}},
 		{"unrelated", trackInfo{}},
 	} {
@@ -29,6 +29,13 @@ func TestMetadataMatchesClientInstance(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("client %q: got %+v, %v; want %+v", tc.client, got, err, tc.want)
 		}
+	}
+}
+
+func TestMetadataURLKeepsPlainTextOnDecodeError(t *testing.T) {
+	raw := json.RawMessage(`" https://example.com/100% Hits%20Live "`)
+	if got, want := metadataURL(raw), "https://example.com/100% Hits%20Live"; got != want {
+		t.Errorf("metadataURL(%s) = %q, want %q", raw, got, want)
 	}
 }
 
